@@ -1,0 +1,99 @@
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  ipa:
+    name: Unsigned iOS IPA
+    runs-on: xcode-27
+    permissions:
+      contents: write
+    steps:
+      # Same pin as CI. Credentials are not persisted; gh uses GITHUB_TOKEN.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --quiet --spec project.yml
+
+      # Mirror scripts/check.sh's Mac ad-hoc path: drop iCloud/ubiquity keys so a
+      # free Apple ID can re-sign the IPA. Mutate the checkout only; not committed.
+      - name: Strip iCloud entitlements
+        run: |
+          for key in icloud-container-identifiers icloud-services ubiquity-container-identifiers; do
+            /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.$key" App/FMSwitch-iOS.entitlements
+          done
+
+      - name: Build Release (unsigned, generic iOS)
+        run: |
+          mkdir -p .build/logs
+          xcodebuild build -project FMSwitch.xcodeproj -scheme FMSwitch \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath .build/device CODE_SIGNING_ALLOWED=NO \
+            > .build/logs/device.log 2>&1 || {
+              tail -80 .build/logs/device.log
+              echo "Full log: .build/logs/device.log"
+              exit 1
+            }
+          tail -20 .build/logs/device.log
+
+      - name: Package and verify IPA
+        run: |
+          set -euo pipefail
+          products=.build/device/Build/Products/Release-iphoneos
+          shopt -s nullglob
+          apps=("$products"/*.app)
+          if [[ ${#apps[@]} -ne 1 ]]; then
+            echo "Expected one .app in $products, found: ${apps[*]:-none}"
+            ls -la "$products" || true
+            find .build/device -name '*.app' -type d || true
+            exit 1
+          fi
+          app="${apps[0]}"
+          echo "Using $app"
+          work=$(mktemp -d)
+          mkdir -p "$work/Payload"
+          cp -R "$app" "$work/Payload/"
+          ditto -c -k --sequesterRsrc "$work" FM-SWITCH-unsigned.ipa
+          size=$(stat -f%z FM-SWITCH-unsigned.ipa)
+          echo "IPA size: $size bytes"
+          unzip -Z1 FM-SWITCH-unsigned.ipa | head -40
+          if [[ "$size" -lt 1000000 ]]; then
+            echo "IPA is too small to be a real app ($size bytes)."
+            exit 1
+          fi
+          if ! unzip -Z1 FM-SWITCH-unsigned.ipa | grep -qE '^Payload/[^/]+\.app/'; then
+            echo "IPA is missing Payload/<App>.app"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: FM-SWITCH-unsigned
+          path: FM-SWITCH-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Attach to GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' App/Info.plist)
+          tag="ios-sideload-${version}"
+          notes="Unsigned iOS build of FM-SWITCH ${version} for sideloading with AltStore or Sideloadly on a Mac.
+
+Signing is disabled in CI, and the iCloud Drive entitlements are stripped so a free Apple ID can re-sign it. Saved firmwares stay on the device (no iCloud sync). Re-sign every 7 days with a free Apple ID.
+
+This is a personal build of the open-source app, not the official TestFlight release."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" FM-SWITCH-unsigned.ipa --clobber
+          else
+            gh release create "$tag" FM-SWITCH-unsigned.ipa --title "FM-SWITCH ${version} unsigned iOS IPA" --notes "$notes"
+          fi
