@@ -87,11 +87,15 @@ jobs:
           set -euo pipefail
           version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' App/Info.plist)
           tag="ios-sideload-${version}"
-          notes="Unsigned iOS build of FM-SWITCH ${version} for sideloading with AltStore or Sideloadly on a Mac."
-          notes+=$'\n\n'Signing is disabled in CI, and the iCloud Drive entitlements are stripped so a free Apple ID can re-sign it. Saved firmwares stay on the device (no iCloud sync). Re-sign every 7 days with a free Apple ID.
-          notes+=$'\n\n'This is a personal build of the open-source app, not the official TestFlight release.
+          {
+            echo "Unsigned iOS build of FM-SWITCH ${version} for sideloading with AltStore or Sideloadly on a Mac."
+            echo
+            echo "Signing is disabled in CI, and the iCloud Drive entitlements are stripped so a free Apple ID can re-sign it. Saved firmwares stay on the device (no iCloud sync). Re-sign every 7 days with a free Apple ID."
+            echo
+            echo "This is a personal build of the open-source app, not the official TestFlight release."
+          } > release-notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" FM-SWITCH-unsigned.ipa --clobber
           else
-            gh release create "$tag" FM-SWITCH-unsigned.ipa --title "FM-SWITCH ${version} unsigned iOS IPA" --notes "$notes"
+            gh release create "$tag" FM-SWITCH-unsigned.ipa --title "FM-SWITCH ${version} unsigned iOS IPA" --notes-file release-notes.md
           fi
